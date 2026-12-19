@@ -30,7 +30,8 @@ tells you which fix applies.
 
 Auth (pick one):
 
-- **Self-hosted OpenAI-compatible endpoint** — edit `config/models.json`
+- **Self-hosted OpenAI-compatible endpoint** — bootstrap seeds
+  `~/.pi/agent/models.json` from `config/models.json.template`; edit it there
   (baseUrl + served model ids), `export POWERPI_WORK_API_KEY=...`
 - **OpenRouter, for testing** — `export OPENROUTER_API_KEY=...` (built-in
   provider; no models.json entry needed)
@@ -63,17 +64,17 @@ infra to release them), or install pi packages from git sources instead.
 
 | Package (pinned) | Why |
 |---|---|
-| `pi-subagents@0.40.0` | Delegation: named agents (reviewer/scout/oracle), parallel fan-out, background runs. The most mature of the four subagent implementations. |
-| `@diegopetrucci/pi-permission-gate@0.1.11` | The guardrail philosophy here is "mostly bypass, gate the genuinely dangerous": prompts only on `rm -rf` / `sudo` / `chmod 777`-class commands and writes to `.git`, `node_modules`, `.env*`. No other friction. |
+| `pi-subagents@0.74.0` | Delegation: named agents (reviewer/scout/oracle), parallel fan-out, background runs. The most mature of the four subagent implementations. |
 | `pi-web-access@0.17.1` | **Fetch-only, whitelisted.** `web_search` is disabled; `fetch_content` works against an allowlist (github, crates.io, docs.rs, …) with hosted extraction providers pinned off — no URL or query leaves the machine except to the allowlisted host itself. GitHub repo cloning stays on. See `config/web-search.json`. |
 | `pi-simplify@0.2.3` | `/simplify` reviews only changed lines (proper `git diff` scoping) for clarity/consistency. |
-| `pi-open-tui@0.2.10` | Replaces pi's header/footer/editor chrome: model + thinking level + cwd up top, git state / context gauge / token counts / cost in the footer, framed editor. Public extension APIs only, no prototype patching, no network calls (its "telemetry" is on-screen turn stats). All of it paints through the active theme's named colors, which is what makes the pitcock theme below carry the whole UI. Configure via `/open-tui`. |
+| `pi-open-tui@0.3.11` | Replaces pi's header/footer/editor chrome: model + thinking level + cwd up top, git state / context gauge / token counts / cost in the footer, framed editor. Public extension APIs only, no prototype patching, no network calls (its "telemetry" is on-screen turn stats). All of it paints through the active theme's named colors, which is what makes the pitcock theme below carry the whole UI. Configure via `/open-tui`. |
 
 Versions are pinned deliberately, and to one coherent era — pi's extension
 API moves fast enough that packages break against a pi from a different month
-(`bootstrap.sh` pins pi itself for the same reason). The current set also
-predates 2026-08-04, clearing npm-proxy quarantine windows (~2 weeks) on
-corporate registries. pi packages run with full system access, so updates are
+(`bootstrap.sh` pins pi itself for the same reason). The current set is from
+late 2026-09 / early 2026-10, so the newest pins (pi 1.0.0, pi-open-tui)
+may still sit inside the ~2-week npm-proxy quarantine window on corporate
+registries. pi packages run with full system access, so updates are
 reviewed diffs, not `pi update --all`. To bump one:
 `npm view <pkg> version`, review the changes, edit `settings.baseline.json`,
 re-run bootstrap.
@@ -128,6 +129,17 @@ re-run bootstrap.
   (the silent in-provider retry, which otherwise never reaches the session).
   A clean run writes nothing.
 - **`extensions/zai-usage.ts`** — Z.AI GLM Coding Plan quota in the footer: plan tier plus 5-hour-window and weekly percentages (`z.ai max: 5h 0.4% · wk 0.1%`), straight from the server via `GET /api/monitor/usage/quota/limit` (undocumented, but the same call the Z.AI console makes; Bearer key resolved from the provider auth chain, `$ZAI_API_KEY` fallback). Handles both the current `CREDIT_LIMIT` shape and legacy `TOKENS_LIMIT` plans, recomputes percentages from used/total because the API rounds sub-1% values up, and auto-switches to `open.bigmodel.cn` for `-cn` providers (`$POWERPI_ZAI_USAGE_BASE`/`$POWERPI_ZAI_USAGE_PROVIDER` to override). The line goes through `ctx.ui.setStatus`, which pi-open-tui renders in its extension-status footer segment; `/zai-usage` toggles a detail widget (credits used/total, reset countdowns, tool quota). Refreshes at session start, after each assistant message (30s throttle), and every 2 minutes; gated on `ctx.hasUI` so powersa/subagent one-shots make no extra network calls.
+- **`extensions/permission-gate.ts`** — auto-block fork of
+  [`@diegopetrucci/pi-permission-gate`](https://github.com/diegopetrucci/pi-extensions)
+  0.1.19 (upstream MIT notice in `LICENSES/pi-permission-gate.txt`). Same
+  detection: `rm -rf`-class commands (`sudo`, `chmod 777`, shell wrappers,
+  command substitution, `find -exec`), and `write`/`edit` into `.git`,
+  `node_modules`, or secret-bearing `.env*` — including paths that only
+  resolve there against cwd. The fork removes upstream's Yes/No prompt,
+  which stalls unattended long-running sessions on a dialog nobody answers;
+  matches are blocked outright instead, handing the decision back to the
+  agent, which sees the reason and adapts (plain `rm`, `mktemp -d`
+  scratch dirs). Detection logic is upstream's, transcribed unchanged.
 - **`bin/powersa.ts`** + **`prompts/roles/`** — `powersa <role> "<task>"
   [--cwd <dir>]`: one-shot pi subagents for delegation from a frontier
   orchestrator (Claude Code), so cheap self-hosted models absorb exploration
@@ -138,8 +150,8 @@ re-run bootstrap.
   session path to stderr, exits non-zero if the agent errored out. Sessions
   land in `~/.pi/powersa/sessions` for post-mortem, out of the interactive
   `--resume` list. Model: `$POWERSA_MODEL` ("provider/model-id"), else the
-  first model of the `work` provider in `models.json`. Bootstrap symlinks it
-  into the npm global bin. From Claude Code, run it via background Bash with
+  first model of the `work` provider in `~/.pi/agent/models.json`. Bootstrap
+  symlinks it into the npm global bin. From Claude Code, run it via background Bash with
   a self-contained task brief — the subagent sees none of the caller's
   context, and the caller sees only the final report.
 - **`system-prompts/APPEND_SYSTEM.md`** — appended to pi's default system
@@ -150,8 +162,9 @@ re-run bootstrap.
 - **`prompts/commit.md`, `prompts/mr.md`** — `/commit` and `/mr` enforce the
   house style for commit messages and MR descriptions (intent-first subject,
   prose over bullet inventories, mandatory verification sentence).
-- **`config/`** — `web-search.json` (the fetch lockdown) and `models.json`
-  (provider template), both symlinked into place.
+- **`config/`** — `web-search.json` (the fetch lockdown, symlinked into
+  place) and `models.json.template` (seeds `~/.pi/agent/models.json`, which
+  stays a user-owned file — never symlinked, so real keys don't touch the repo).
 - **`themes/pitcock.json`** — the default theme, ported from the pitcock
   design language: warm near-black surfaces, ivory text, a single amber
   accent (borders, selection, headings), semantic hues reserved for meaning
@@ -183,8 +196,6 @@ directories, and the cwd — no extension needed for project instructions.
 - **`pi-background-tasks`** — add when a slow build/test loop hurts.
 - **`web_search`** — currently off; enabling means picking a search provider
   and accepting that queries leave the machine.
-- **Vendoring the permission gate** — its dangerous-command patterns are
-  hardcoded; fork into `extensions/` if they ever need extending.
 
 ## Rejected (so it doesn't get re-litigated)
 

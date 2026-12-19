@@ -6,7 +6,7 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # One coherent era: pi and its packages must match (extension API moves fast),
 # and everything must predate npm-proxy quarantine windows (~2 weeks).
-PI_VERSION=0.83.0
+PI_VERSION=1.0.0
 PI_AGENT_DIR="$HOME/.pi/agent"
 
 command -v npm >/dev/null || { echo "error: npm not found — install Node.js first" >&2; exit 1; }
@@ -76,7 +76,16 @@ link() { # link <repo-file> <target>; backs up a pre-existing regular file
 
 echo "==> Linking configs"
 link "$REPO_DIR/config/web-search.json" "$HOME/.pi/web-search.json"
-link "$REPO_DIR/config/models.json" "$PI_AGENT_DIR/models.json"
+echo "==> Seeding models.json from template"
+# models.json is the user's own file (real keys live there), never symlinked
+# into the repo. -L also clears a dangling symlink from older bootstraps.
+if [ -L "$PI_AGENT_DIR/models.json" ] || [ ! -e "$PI_AGENT_DIR/models.json" ]; then
+	rm -f "$PI_AGENT_DIR/models.json"
+	cp "$REPO_DIR/config/models.json.template" "$PI_AGENT_DIR/models.json"
+	echo "    created $PI_AGENT_DIR/models.json from template"
+else
+	echo "    $PI_AGENT_DIR/models.json exists — left untouched"
+fi
 link "$REPO_DIR/system-prompts/APPEND_SYSTEM.md" "$PI_AGENT_DIR/APPEND_SYSTEM.md"
 # Custom-themes dir (not the package registration) so pi live-reloads edits.
 mkdir -p "$PI_AGENT_DIR/themes"
@@ -90,7 +99,8 @@ pi install "$REPO_DIR"
 cat <<MSG
 
 Done. Before first run:
-  - Work endpoint: edit config/models.json (baseUrl + model ids), export POWERPI_WORK_API_KEY
+  - Work endpoint: edit ~/.pi/agent/models.json (baseUrl + model ids), export POWERPI_WORK_API_KEY
+  - Openscale: export OPENSCALE_API_KEY (referenced by $OPENSCALE_API_KEY in models.json)
   - OpenRouter (testing): export OPENROUTER_API_KEY — built-in provider, no models.json entry needed
 Then: pi
 MSG

@@ -1,0 +1,42 @@
+{
+  "providers": {
+    "work": {
+      "name": "Self-hosted (work)",
+      "baseUrl": "https://REPLACE-ME.example.com/v1",
+      "api": "openai-completions",
+      "apiKey": "$POWERPI_WORK_API_KEY",
+      "models": [
+        {
+          "id": "REPLACE-with-served-model-id",
+          "contextWindow": 128000,
+          "maxTokens": 16384,
+          "reasoning": false
+        }
+      ]
+    },
+    "openscale": {
+      "baseUrl": "https://api.openscale.so/anthropic",
+      "api": "anthropic-messages",
+      "apiKey": "$OPENSCALE_API_KEY",
+      "models": [
+        {
+          "id": "deepseek/deepseek-v4.1-flash",
+          "name": "DeepSeek V4.1 Flash",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 1048568,
+          "maxTokens": 384000,
+          "cost": {
+            "input": 0.06,
+            "output": 0.24,
+            "cacheRead": 0.003,
+            "cacheWrite": 0.06
+          }
+        }
+      ]
+    }
+  }
+}

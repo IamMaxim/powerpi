@@ -272,26 +272,6 @@ function removeBackground(line: string): string {
 	return withoutBackground.replace(/\s+(?=(?:\x1b\[[0-9;]*m)*$)/, "");
 }
 
-function compactArgs(args: unknown): string {
-	if (!args || typeof args !== "object" || Array.isArray(args)) return "";
-	const parts: string[] = [];
-	for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
-		if (value === undefined || value === null || value === "") continue;
-		const rendered =
-			typeof value === "string"
-				? compactText(value, "")
-				: Array.isArray(value)
-					? value.length === 1
-						? compactText(String(value[0] ?? ""), "")
-						: `[${value.length}]`
-					: typeof value === "object"
-						? ""
-						: String(value);
-		if (rendered) parts.push(`${compactText(key)}:${rendered}`);
-	}
-	return parts.join(" ");
-}
-
 interface ToolRowInternals {
 	args?: unknown;
 	expanded: boolean;
@@ -407,9 +387,7 @@ export function installCompactToolRows(getTheme: () => Theme | undefined = () =>
 
 		const status = row.result?.isError ? "✕" : row.isPartial ? "·" : "✓";
 		const call = removeBackground(first).trimStart();
-		const plainCall = call.replace(ANSI_ESCAPE, "").trim();
-		const args = row.toolName && plainCall === row.toolName ? compactArgs(row.args) : "";
-		return [truncateToWidth(`${status} ${call}${args ? ` ${args}` : ""}`, width, "…")];
+		return [truncateToWidth(`${status} ${call}`, width, "…")];
 	};
 
 	prototype.getCallRenderer = patchedCall;

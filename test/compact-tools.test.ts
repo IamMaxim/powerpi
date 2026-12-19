@@ -2,6 +2,7 @@ import {
 	AssistantMessageComponent,
 	type ExtensionAPI,
 	initTheme,
+	renderDiff,
 	type Theme,
 	ToolExecutionComponent,
 	type ToolDefinition,
@@ -13,6 +14,12 @@ import { describe, expect, test, vi } from "vitest";
 import compactTools, { installCompactToolRows } from "../extensions/compact-tools.js";
 
 initTheme("dark");
+
+// Live wiring supplies pi's built-in edit renderers via withBuiltInRenderers;
+// renderDiff stands in for the native colored diff the compact row must keep.
+const editNative = {
+	renderResult: (result: { details?: { diff?: string } }) => new Text(renderDiff(result.details?.diff ?? "")),
+} as unknown as ToolDefinition;
 
 const calls: Record<string, unknown> = {
 	bash: { command: "npm test" },
@@ -27,7 +34,10 @@ const calls: Record<string, unknown> = {
 
 function toolRow(name: string, args: unknown, tool?: ToolDefinition): ToolExecutionComponent {
 	const tui = { requestRender: vi.fn() } as unknown as TUI;
-	const row = new ToolExecutionComponent(name, "tool-1", args, {}, tool, tui, "/tmp/example");
+	// pi >= 1.0 always passes a definition (withBuiltInRenderers); a bare row
+	// would take the unpatched default-renderer path.
+	const definition = tool ?? ({} as ToolDefinition);
+	const row = new ToolExecutionComponent(name, "tool-1", args, {}, definition, tui, "/tmp/example");
 	row.setArgsComplete();
 	row.markExecutionStarted();
 	return row;
@@ -85,7 +95,7 @@ describe("compact built-in tools", () => {
 	test("shows colored edit diffs without expanding the tool row", () => {
 		const restore = installCompactToolRows();
 		try {
-			const row = toolRow("edit", calls.edit);
+			const row = toolRow("edit", calls.edit, editNative);
 			row.updateResult(
 				{
 					content: [{ type: "text", text: "Successfully replaced 1 block" }],
@@ -276,8 +286,8 @@ describe("third-party tool rows", () => {
 		try {
 			const line = toolRow("fallback_tool", { action: "run", items: [1, 2] }, fallbackTool).render(80).join("");
 			expect(line).toContain("fallback_tool");
-			expect(line).toContain("action:run");
-			expect(line).toContain("items:[2]");
+			expect(line).toContain('action="run"');
+			expect(line).toContain("items=[1,2]");
 		} finally {
 			restore();
 		}

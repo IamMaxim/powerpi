@@ -12,9 +12,8 @@
 		}
 	},
 	"packages": [
-		"npm:pi-subagents@0.40.0",
-		"npm:@diegopetrucci/pi-permission-gate@0.1.11",
-		"npm:pi-open-tui@0.2.10",
+		"npm:pi-subagents@0.74.0",
+		"npm:pi-open-tui@0.3.11",
 		"npm:pi-goal@0.1.7"
 	]
 }
