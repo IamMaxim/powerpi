@@ -87,13 +87,13 @@ re-run bootstrap.
   teaching the agent the write conventions. Same format as my Claude Code
   memory, so the two can share a store later.
 - **`extensions/compact-tools.ts`** + **`extensions/goal-ui.ts`** — trace-UI fork of
-  [`pi-minimalist-ui`](https://github.com/zackerydev/pi-minimalist-ui): Pi's
-  built-ins collapse to a single status/path/summary row, except `edit`, which
-  keeps its colored diff visible for live review. `Ctrl+O` retains full output
-  for the remaining tools. A defensive row-level adapter also compacts
-  third-party tools without replacing their execution or expanded renderers.
-  User messages use a transparent background with a compact bold purple rail;
-  goal lifecycle messages are transparent compact rows that include the current
+  [`pi-minimalist-ui`](https://github.com/zackerydev/pi-minimalist-ui):
+  `compact-tools.ts` keeps user messages on a transparent background with a
+  compact bold purple rail, one separator before an assistant message's first
+  tool row, and the hidden-thinking label. Tool rows are owned by
+  `pi-open-tui`'s compact tool view (`toolView.mode: "compact"`): one-line
+  calls with summaries, edit/write previews, and `Ctrl+O` for native details.
+  Goal lifecycle messages are transparent compact rows that include the current
   objective, while `Ctrl+O` retains usage details. Editor, footer, and working
   indicator remain owned by `pi-open-tui`. The
   upstream MIT notice is retained in `LICENSES/pi-minimalist-ui.txt`.
@@ -140,6 +140,12 @@ re-run bootstrap.
   matches are blocked outright instead, handing the decision back to the
   agent, which sees the reason and adapts (plain `rm`, `mktemp -d`
   scratch dirs). Detection logic is upstream's, transcribed unchanged.
+- **`extensions/search-timeout.ts`** — caps bash `grep`/`rg` commands at a
+  30-second timeout (including wrappers like `sudo`/`env`/`timeout` and
+  command substitution) when the agent omits `timeout` or passes a larger
+  value; shorter explicit timeouts are kept. Nothing is blocked — the system
+  prompt steers agents toward scoped `rg` searches that exclude Rust's
+  `target/` directory.
 - **`bin/powersa.ts`** + **`prompts/roles/`** + **`extensions/powersa-tools.ts`**
   — pi subagents for delegation from a frontier orchestrator (Claude Code), so
   cheap models absorb exploration and routine edits while the frontier model

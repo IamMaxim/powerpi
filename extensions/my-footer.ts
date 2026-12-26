@@ -126,12 +126,18 @@ function normalizeQuota(data: unknown): ZaiQuota | null {
 	return { fiveHour: asLimit(d.fiveHour), weekly: asLimit(d.weekly), windowHours };
 }
 
+// OpenRouter-style names carry a redundant "Vendor: " label; keep the model part.
+function shortModelName(name: string): string {
+	const idx = name.indexOf(": ");
+	return idx >= 0 ? name.slice(idx + 2) : name;
+}
+
 function renderLine(ctx: ExtensionContext, thinkingLevel: string, quota: ZaiQuota | null): string {
 	const sep = ` ${DIM}│${RESET} `;
 	const now = Date.now();
 
 	const dir = shortCwd(ctx.sessionManager.getCwd(), process.env.HOME);
-	const model = ctx.model?.name ?? ctx.model?.id ?? "?";
+	const model = shortModelName(ctx.model?.name ?? ctx.model?.id ?? "?");
 
 	let modelPart = `${MODEL_COLOR}${model}${RESET}`;
 	if (thinkingLevel && thinkingLevel !== "off") {

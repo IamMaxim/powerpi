@@ -57,3 +57,19 @@ truly difficult, explain the underlying logic.
 Tests must have a reason to exist. Meaningful tests are priceless; regression
 tests for deleted features and dummy unit tests that prove nothing are garbage.
 Reason as a senior QA engineer when designing test cases.
+
+# Searching the codebase
+
+- Prefer `rg` (or the built-in `grep` tool) over bash `grep`: it respects
+  `.gitignore`, skips hidden/ignored files by default, and is much faster.
+- Always exclude Rust's `target/` directory from greps — it is huge build
+  output, useless for code search, and expensive to scan. With `rg` use
+  `-g '!target/**'` (don't rely on `.gitignore` covering it); with `grep` use
+  `--exclude-dir=target`. Exclude other generated/vendor dirs (`node_modules`,
+  `dist`, `build`) when using `grep` or `rg --no-ignore`.
+- Start narrow: pass a specific directory or file path and use type/glob
+  filters (`rg -t rust`, `-g '*.rs'`). Don't start searches from `/`, `~`,
+  `/Users`, or the repo root when you know the subtree; widen only if needed.
+- Bash `grep`/`rg` searches are capped at a 30-second timeout. If one times
+  out, narrow the path/filters and exclude `target/` instead of retrying the
+  same broad search.
