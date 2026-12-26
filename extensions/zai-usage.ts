@@ -33,6 +33,10 @@ const FETCH_TIMEOUT_MS = 15_000;
 const MESSAGE_THROTTLE_MS = 30_000;
 const PERIODIC_REFRESH_MS = 120_000;
 
+/** Shared event channels so other extensions (e.g. the footer) can read the latest quota. */
+export const QUOTA_CHANNEL = "powerpi:zai-usage:quota";
+export const QUOTA_QUERY_CHANNEL = "powerpi:zai-usage:query";
+
 export interface QuotaLimit {
 	used: number;
 	total: number;
@@ -207,6 +211,10 @@ export default function zaiUsage(pi: ExtensionAPI) {
 	let lastFetch = 0;
 	let fetching = false;
 
+	pi.events.on(QUOTA_QUERY_CHANNEL, () => {
+		if (quota) pi.events.emit(QUOTA_CHANNEL, quota);
+	});
+
 	async function refresh(ctx: QuotaContext, force = false): Promise<void> {
 		if (fetching) return;
 		if (!force && quota && Date.now() - lastFetch < MESSAGE_THROTTLE_MS) return;
@@ -219,6 +227,7 @@ export default function zaiUsage(pi: ExtensionAPI) {
 			if (fetched) {
 				quota = fetched;
 				try {
+					pi.events.emit(QUOTA_CHANNEL, fetched);
 					ctx.ui.setStatus(STATUS_KEY, usageStatusText(fetched));
 					if (widgetOpen) ctx.ui.setWidget(WIDGET_KEY, widgetLines(fetched, ctx.ui.theme));
 				} catch {
