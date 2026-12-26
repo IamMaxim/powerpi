@@ -140,20 +140,47 @@ re-run bootstrap.
   matches are blocked outright instead, handing the decision back to the
   agent, which sees the reason and adapts (plain `rm`, `mktemp -d`
   scratch dirs). Detection logic is upstream's, transcribed unchanged.
-- **`bin/powersa.ts`** + **`prompts/roles/`** — `powersa <role> "<task>"
-  [--cwd <dir>]`: one-shot pi subagents for delegation from a frontier
-  orchestrator (Claude Code), so cheap self-hosted models absorb exploration
-  and routine edits while the frontier model keeps the reasoning. Runs
-  `pi -p --mode json` with the role prompt (`scout` read-only exploration,
-  `worker` well-specified changes) appended to pi's normal system prompt;
-  prints only the agent's final message to stdout, tool-call progress and the
-  session path to stderr, exits non-zero if the agent errored out. Sessions
-  land in `~/.pi/powersa/sessions` for post-mortem, out of the interactive
-  `--resume` list. Model: `$POWERSA_MODEL` ("provider/model-id"), else the
-  first model of the `work` provider in `~/.pi/agent/models.json`. Bootstrap
-  symlinks it into the npm global bin. From Claude Code, run it via background Bash with
-  a self-contained task brief — the subagent sees none of the caller's
-  context, and the caller sees only the final report.
+- **`bin/powersa.ts`** + **`prompts/roles/`** + **`extensions/powersa-tools.ts`**
+  — pi subagents for delegation from a frontier orchestrator (Claude Code), so
+  cheap models absorb exploration and routine edits while the frontier model
+  keeps the reasoning. Roles: `scout` (read-only exploration) and `worker`
+  (well-specified changes), appended to pi's normal system prompt. Model:
+  `openrouter/deepseek/deepseek-v4.1-flash-1214`, or `$POWERSA_MODEL`
+  ("provider/model-id") if set. Bootstrap symlinks it into the npm global bin.
+
+  `powersa <role> "<task>" [--cwd <dir>]` is a one-shot run: tool-call
+  progress and the session path go to stderr, the agent's final message goes
+  to stdout, and the exit code is non-zero if the agent failed.
+
+  For a swarm, each run gets a detached supervisor that drives
+  `pi --mode rpc`, so the orchestrator can talk to agents while they work:
+
+  ```
+  powersa spawn <role> "<task>" [--cwd d] [--name n]   start in the background, print the id
+  powersa ls [--all]                                   status, turns, tools, cost, latest note
+  powersa send <run> "<text>" [--now]                  follow-up; --now steers mid-run
+  powersa reply <run> "<answer>"                       answer an agent's question
+  powersa stop <run>... | --all                        abort
+  powersa result <run> / log <run> [-f]                latest report / compact trace
+  powersa events [-f]                                  started/asking/done/failed/stopped, all runs
+  powersa wait <run>... [--any] [--timeout s]          block until finished or asking
+  ```
+
+  Inside a spawned run, `extensions/powersa-tools.ts` gives the agent two
+  tools. `report_progress` sets the note that `ls` shows. `ask_orchestrator`
+  blocks until `powersa reply` answers it, or for up to 30 minutes, after which
+  the agent proceeds and states its assumption. One-shot runs get only
+  `report_progress`, because nobody is there to answer. A finished run's
+  supervisor exits, and `send` resumes the same pi session in a new one. At
+  most `$POWERSA_MAX` (default 6) pi processes run at once; the rest wait as
+  `queued`. A run whose supervisor died shows as `lost`, and `send` revives it.
+
+  State lives in `~/.pi/powersa/` (`runs/<id>/` per run, `events.jsonl`
+  across runs), and pi sessions in `~/.pi/powersa/sessions`, out of the
+  interactive `--resume` list. From Claude Code, the subagent sees none of the
+  caller's context, so give it a self-contained brief. Run
+  `powersa events -f` under the Monitor tool to be woken by each lifecycle
+  event, or `powersa wait` in background Bash.
 - **`system-prompts/APPEND_SYSTEM.md`** — appended to pi's default system
   prompt (symlinked to `~/.pi/agent/APPEND_SYSTEM.md`). Carries the working
   doctrine: think before coding, simplicity first, surgical changes,
@@ -163,8 +190,11 @@ re-run bootstrap.
   house style for commit messages and MR descriptions (intent-first subject,
   prose over bullet inventories, mandatory verification sentence).
 - **`config/`** — `web-search.json` (the fetch lockdown, symlinked into
-  place) and `models.json.template` (seeds `~/.pi/agent/models.json`, which
-  stays a user-owned file — never symlinked, so real keys don't touch the repo).
+  place), `mcp.json` (Z.AI GLM Coding Plan MCP servers: web search, web
+  reader, zread, and the vision server; symlinked to `~/.pi/agent/mcp.json`,
+  reusing the `zai` provider key from `auth.json`), and `models.json.template`
+  (seeds `~/.pi/agent/models.json`, which stays a user-owned file — never
+  symlinked, so real keys don't touch the repo).
 - **`themes/pitcock.json`** — the default theme, ported from the pitcock
   design language: warm near-black surfaces, ivory text, a single amber
   accent (borders, selection, headings), semantic hues reserved for meaning

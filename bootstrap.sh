@@ -76,6 +76,7 @@ link() { # link <repo-file> <target>; backs up a pre-existing regular file
 
 echo "==> Linking configs"
 link "$REPO_DIR/config/web-search.json" "$HOME/.pi/web-search.json"
+link "$REPO_DIR/config/mcp.json" "$PI_AGENT_DIR/mcp.json"
 echo "==> Seeding models.json from template"
 # models.json is the user's own file (real keys live there), never symlinked
 # into the repo. -L also clears a dangling symlink from older bootstraps.

@@ -14,8 +14,8 @@
  *
  * Refresh triggers: session start, after each assistant message (throttled
  * to one request per 30s), and every 2 minutes while idle (windows slide,
- * resets land). Active only when a UI is attached (ctx.hasUI) so powersa
- * one-shots make no extra network calls.
+ * resets land). Active only in the interactive TUI (ctx.mode), so powersa
+ * subagents make no extra network calls: RPC mode reports hasUI too.
  *
  * `/zai-usage` toggles a detail widget: credits used/total per window, reset
  * countdowns, tool quota, fetch age.
@@ -176,7 +176,7 @@ export function widgetLines(quota: ZaiQuota, theme: ThemeLike, now = Date.now())
 	return lines;
 }
 
-type QuotaContext = Pick<ExtensionContext, "ui" | "model" | "hasUI"> & {
+type QuotaContext = Pick<ExtensionContext, "ui" | "model" | "mode"> & {
 	modelRegistry?: { getApiKeyForProvider(provider: string): Promise<string | undefined> };
 };
 
@@ -232,7 +232,7 @@ export default function zaiUsage(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_event, ctx) => {
-		if (!ctx.hasUI) return;
+		if (ctx.mode !== "tui") return;
 		lastCtx = ctx;
 		void refresh(ctx, true);
 		if (!timer) {
@@ -244,7 +244,7 @@ export default function zaiUsage(pi: ExtensionAPI) {
 
 	pi.on("message_end", (event, ctx) => {
 		if (event.message.role !== "assistant") return;
-		if (!ctx.hasUI) return;
+		if (ctx.mode !== "tui") return;
 		lastCtx = ctx;
 		void refresh(ctx);
 	});

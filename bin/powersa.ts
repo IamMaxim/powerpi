@@ -1,164 +1,399 @@
 #!/usr/bin/env node
 /**
- * powersa — one-shot pi subagent for delegation from a frontier orchestrator
- * (Claude Code). Runs `pi -p --mode json` with a role prompt appended, streams
- * tool-call progress to stderr, and prints only the agent's final message to
- * stdout. Sessions are saved under ~/.pi/powersa/sessions for post-mortem.
+ * powersa — pi subagents for delegation from a frontier orchestrator (Claude
+ * Code). Each run is a `pi --mode rpc` process driven by a detached supervisor
+ * (bin/powersa-supervisor.ts), so the orchestrator can spawn a swarm, watch
+ * it, steer or answer individual agents, and collect their reports. State
+ * lives under ~/.pi/powersa (see bin/powersa-runs.ts); pi sessions are saved
+ * under ~/.pi/powersa/sessions for post-mortem and for resuming follow-ups.
  *
- * Usage: powersa <role> "<task>" [--cwd <dir>]
- * Model: $POWERSA_MODEL ("provider/model-id"), else the first model of the
- * "work" provider in ~/.pi/agent/models.json.
+ * `powersa <role> "<task>"` keeps the original one-shot behaviour: progress on
+ * stderr, the agent's final message on stdout, non-zero exit on failure.
+ *
+ * Model: always `openrouter/deepseek/deepseek-v4.1-flash-1214`. Setting
+ * $POWERSA_MODEL ("provider/model-id") overrides it, but is never required.
+ * Concurrency: at most $POWERSA_MAX (default 6) pi processes run at once;
+ * further runs wait in the "queued" state.
  */
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REPO_DIR = path.dirname(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))));
-const ROLES_DIR = path.join(REPO_DIR, "prompts", "roles");
-const SESSION_DIR = path.join(os.homedir(), ".pi", "powersa", "sessions");
+import {
+	BUSY,
+	type LogEntry,
+	type Run,
+	type RunState,
+	type SwarmEvent,
+	createRun,
+	eventsFile,
+	formatEvent,
+	formatLogEntry,
+	formatTable,
+	home,
+	label,
+	listRoles,
+	listRuns,
+	newId,
+	now,
+	oneLine,
+	ownerAlive,
+	postInbox,
+	readReport,
+	readState,
+	resolveRef,
+	rolesDir,
+	runDir,
+	runNote,
+	updateState,
+} from "./powersa-runs.ts";
+import { supervise } from "./powersa-supervisor.ts";
+
+const SELF = fs.realpathSync(fileURLToPath(import.meta.url));
+const DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash-1214";
+const RECENT_MS = 12 * 3600 * 1000;
+
+const USAGE = `usage:
+  powersa <role> "<task>" [--cwd <dir>]       one-shot: run, show progress on stderr, print the report
+  powersa spawn <role> "<task>" [--cwd <dir>] [--name <name>]
+                                              start an agent in the background and print its id
+  powersa ls [--all]                          list runs (default: active or touched in the last 12h)
+  powersa send <run> "<text>" [--now]         follow-up after the current task; --now steers mid-run.
+                                              A finished run resumes its session.
+  powersa reply <run> "<answer>"              answer the question a waiting agent asked
+  powersa stop <run>... | --all               abort runs
+  powersa result <run>                        print the run's latest report
+  powersa log <run> [-f]                      compact trace of tool calls, notes, questions
+  powersa events [-f] [-n <count>]            lifecycle events of all runs (started/asking/done/failed/stopped)
+  powersa wait <run>... [--any] [--timeout <seconds>]
+                                              block until the runs finish or ask a question
+
+<run> is an id, a name, or a unique id prefix.`;
 
 function fail(message: string): never {
 	process.stderr.write(`powersa: ${message}\n`);
 	process.exit(1);
 }
 
-function listRoles(): string[] {
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------- arguments
+
+interface Args {
+	positional: string[];
+	options: Map<string, string>;
+	flags: Set<string>;
+}
+
+const VALUE_OPTIONS = new Set(["--cwd", "--name", "-n", "--timeout"]);
+const FLAG_ALIASES: Record<string, string> = { "-f": "--follow", "-h": "--help" };
+const KNOWN_FLAGS = new Set(["--now", "--all", "--follow", "--any", "--help"]);
+
+function parseArgs(argv: string[]): Args {
+	const args: Args = { positional: [], options: new Map(), flags: new Set() };
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i]!;
+		if (VALUE_OPTIONS.has(arg)) {
+			const value = argv[++i];
+			if (value === undefined) fail(`${arg} requires a value`);
+			args.options.set(arg, value);
+		} else if (KNOWN_FLAGS.has(FLAG_ALIASES[arg] ?? arg)) {
+			args.flags.add(FLAG_ALIASES[arg] ?? arg);
+		} else if (arg.startsWith("-") && arg.length > 1 && !arg.includes(" ")) {
+			fail(`unknown option ${arg}\n${USAGE}`);
+		} else {
+			args.positional.push(arg);
+		}
+	}
+	return args;
+}
+
+function resolveRun(ref: string | undefined): Run {
+	if (!ref) fail(`missing <run>\n${USAGE}`);
+	try {
+		return resolveRef(ref);
+	} catch (error) {
+		fail((error as Error).message);
+	}
+}
+
+/** A run that claims to be active but whose supervisor is gone (crash, kill -9, reboot). */
+function isLost(run: Run): boolean {
+	return (BUSY.has(run.state.status) || run.state.status === "waiting") && !ownerAlive(run.meta.id);
+}
+
+// ---------------------------------------------------------------- supervisor
+
+async function startSupervisor(id: string): Promise<void> {
+	const out = fs.openSync(path.join(runDir(id), "supervisor.log"), "a");
+	const child = spawn(process.execPath, [...process.execArgv, SELF, "__supervise", id], {
+		detached: true,
+		stdio: ["ignore", out, out],
+		cwd: home(),
+	});
+	let exited = false;
+	child.on("exit", () => (exited = true));
+	child.unref();
+	fs.closeSync(out);
+	// Return only once the supervisor owns the run, so `ls`/`wait` never see a
+	// fresh run as lost.
+	for (let waited = 0; waited < 10_000 && !exited && !ownerAlive(id); waited += 50) await sleep(50);
+}
+
+async function createAndStart(role: string, task: string, args: Args, interactive: boolean): Promise<Run> {
+	if (!listRoles().includes(role)) fail(`unknown role "${role}" (available: ${listRoles().join(", ")})`);
+	if (!task) fail(`missing task\n${USAGE}`);
+	const cwd = path.resolve(args.options.get("--cwd") ?? process.cwd());
+	if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) fail(`not a directory: ${cwd}`);
+	const id = newId();
+	const meta = {
+		id,
+		name: args.options.get("--name") ?? `${role}-${id}`,
+		role,
+		task,
+		cwd,
+		model: process.env["POWERSA_MODEL"] || DEFAULT_MODEL,
+		interactive,
+		createdAt: now(),
+	};
+	createRun(meta);
+	await startSupervisor(id);
+	return { meta, state: readState(id)! };
+}
+
+// ---------------------------------------------------------------- tailing
+
+/** Poll a JSONL file from `offset`, calling onLine per complete line, until `stop()` is true. */
+async function follow(file: string, offset: number, onLine: (line: string) => void, stop: () => boolean): Promise<void> {
+	let buffer = "";
+	for (;;) {
+		const done = stop();
+		const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+		if (size > offset) {
+			const fd = fs.openSync(file, "r");
+			const chunk = Buffer.alloc(size - offset);
+			fs.readSync(fd, chunk, 0, chunk.length, offset);
+			fs.closeSync(fd);
+			offset = size;
+			buffer += chunk.toString("utf8");
+			const lines = buffer.split("\n");
+			buffer = lines.pop() ?? "";
+			for (const line of lines) if (line.trim()) onLine(line);
+		}
+		if (done) return;
+		await sleep(300);
+	}
+}
+
+function readJsonLines<T>(file: string): T[] {
 	try {
 		return fs
-			.readdirSync(ROLES_DIR)
-			.filter((name) => name.endsWith(".md"))
-			.map((name) => name.slice(0, -3));
+			.readFileSync(file, "utf8")
+			.split("\n")
+			.filter((line) => line.trim())
+			.map((line) => JSON.parse(line) as T);
 	} catch {
 		return [];
 	}
 }
 
-function resolveModelArgs(): string[] {
-	const override = process.env["POWERSA_MODEL"];
-	if (override) return ["--model", override];
-	const modelsPath = path.join(os.homedir(), ".pi", "agent", "models.json");
-	let id: unknown;
-	try {
-		const parsed = JSON.parse(fs.readFileSync(modelsPath, "utf8"));
-		id = parsed?.providers?.work?.models?.[0]?.id;
-	} catch {
-		// fall through to the error below
+const finished = (state: RunState | undefined): boolean => !state || !BUSY.has(state.status);
+
+// ---------------------------------------------------------------- commands
+
+async function oneShot(role: string, task: string, args: Args): Promise<void> {
+	const run = await createAndStart(role, task, args, false);
+	const id = run.meta.id;
+	process.on("SIGINT", () => {
+		postInbox(id, { kind: "stop" });
+		process.stderr.write("\npowersa: stopping\n");
+		process.exit(130);
+	});
+	let sessionShown = false;
+	await follow(
+		path.join(runDir(id), "log.jsonl"),
+		0,
+		(line) => {
+			const entry = JSON.parse(line) as LogEntry;
+			if (entry.kind === "tool") process.stderr.write(`· ${entry.text}\n`);
+			else if (entry.kind === "retry" || entry.kind === "error") process.stderr.write(`! ${entry.text}\n`);
+		},
+		() => {
+			const state = readState(id);
+			if (!sessionShown && state?.sessionFile) {
+				process.stderr.write(`session: ${state.sessionFile}\n`);
+				sessionShown = true;
+			}
+			return finished(state) || isLost({ meta: run.meta, state: state! });
+		},
+	);
+	const state = readState(id);
+	if (state?.status !== "done") fail(`agent ${state?.status ?? "vanished"}: ${state?.error ?? `see ${runDir(id)}`}`);
+	process.stdout.write(readReport(id) ?? "");
+}
+
+async function cmdSpawn(args: Args): Promise<void> {
+	const [role, ...taskParts] = args.positional;
+	if (!role) fail(`missing <role>\n${USAGE}`);
+	const run = await createAndStart(role, taskParts.join(" ").trim(), args, true);
+	process.stdout.write(`${run.meta.id}  ${run.meta.name}\n`);
+}
+
+function cmdLs(args: Args): void {
+	const cutoff = Date.now() - RECENT_MS;
+	const runs = listRuns()
+		.filter((run) => args.flags.has("--all") || !finished(run.state) || Date.parse(run.state.updatedAt) > cutoff)
+		.map((run) => (isLost(run) ? { ...run, state: { ...run.state, status: "lost" as RunState["status"] } } : run));
+	process.stdout.write(runs.length ? formatTable(runs) + "\n" : "no runs\n");
+}
+
+async function cmdSend(args: Args): Promise<void> {
+	const [ref, ...textParts] = args.positional;
+	const run = resolveRun(ref);
+	const text = textParts.join(" ").trim();
+	if (!text) fail("missing message text");
+	postInbox(run.meta.id, { kind: args.flags.has("--now") ? "steer" : "send", text });
+	if (ownerAlive(run.meta.id)) {
+		process.stdout.write(`sent to ${label(run.meta)} (${run.state.status})\n`);
+		return;
 	}
-	if (typeof id !== "string" || id.includes("REPLACE")) {
-		fail(`no usable model: set POWERSA_MODEL ("provider/model-id") or configure the "work" provider in ${modelsPath}`);
+	updateState(run.meta.id, { status: "queued", error: undefined });
+	await startSupervisor(run.meta.id);
+	process.stdout.write(`resuming ${label(run.meta)}\n`);
+}
+
+async function cmdReply(args: Args): Promise<void> {
+	const [ref, ...textParts] = args.positional;
+	const run = resolveRun(ref);
+	const text = textParts.join(" ").trim();
+	if (!text) fail("missing answer text");
+	const question = run.state.question;
+	if (run.state.status !== "waiting" || !question) fail(`${label(run.meta)} is not waiting for an answer (${run.state.status})`);
+	if (!ownerAlive(run.meta.id)) fail(`${label(run.meta)} lost its supervisor; use \`powersa send\` to resume it`);
+	postInbox(run.meta.id, { kind: "reply", text });
+	// Return once the supervisor has delivered the answer, so a `wait` right
+	// after this does not see the stale "waiting" status and return at once.
+	for (let waited = 0; waited < 5000; waited += 100) {
+		if (readState(run.meta.id)?.question?.requestId !== question.requestId) break;
+		await sleep(100);
 	}
-	return ["--provider", "work", "--model", id];
+	process.stdout.write(`answered ${label(run.meta)}\n`);
 }
 
-interface ContentBlock {
-	type: string;
-	text?: string;
-}
-
-interface PiEvent {
-	type: string;
-	id?: string;
-	toolName?: string;
-	args?: Record<string, unknown>;
-	message?: { role?: string; stopReason?: string; errorMessage?: string; content?: ContentBlock[] };
-}
-
-function progressLine(event: PiEvent): string {
-	const args = event.args ?? {};
-	const subject = [args["command"], args["path"], args["pattern"], args["agent"]].find(
-		(value) => typeof value === "string",
-	) as string | undefined;
-	const compact = subject ? ` ${subject.replace(/\s+/g, " ").slice(0, 100)}` : "";
-	return `· ${event.toolName}${compact}\n`;
-}
-
-const argv = process.argv.slice(2);
-const positional: string[] = [];
-let cwd = process.cwd();
-for (let i = 0; i < argv.length; i++) {
-	const arg = argv[i]!;
-	if (arg === "--cwd") {
-		const value = argv[++i] ?? fail("--cwd requires a directory");
-		cwd = path.resolve(value);
-	} else if (arg === "--help" || arg === "-h") {
-		process.stdout.write(`usage: powersa <role> "<task>" [--cwd <dir>]\nroles: ${listRoles().join(", ")}\n`);
-		process.exit(0);
-	} else {
-		positional.push(arg);
-	}
-}
-
-const [role, ...taskParts] = positional;
-const task = taskParts.join(" ").trim();
-if (!role || !task) fail(`usage: powersa <role> "<task>" [--cwd <dir>] (roles: ${listRoles().join(", ")})`);
-const roleFile = path.join(ROLES_DIR, `${role}.md`);
-if (!fs.existsSync(roleFile)) fail(`unknown role "${role}" (available: ${listRoles().join(", ")})`);
-if (!fs.statSync(cwd).isDirectory()) fail(`not a directory: ${cwd}`);
-
-fs.mkdirSync(SESSION_DIR, { recursive: true });
-
-const pi = spawn(
-	"pi",
-	[
-		"-p",
-		"--mode",
-		"json",
-		"--session-dir",
-		SESSION_DIR,
-		"--append-system-prompt",
-		roleFile,
-		...resolveModelArgs(),
-		task,
-	],
-	{ cwd, stdio: ["ignore", "pipe", "pipe"] },
-);
-
-let finalMessage: PiEvent["message"];
-let sessionId: string | undefined;
-let buffer = "";
-
-// Manual splitting: pi warns that generic line readers mis-split JSONL on
-// U+2028/U+2029 inside JSON strings.
-pi.stdout.on("data", (chunk: Buffer) => {
-	buffer += chunk.toString("utf8");
-	const lines = buffer.split("\n");
-	buffer = lines.pop() ?? "";
-	for (const line of lines) {
-		if (!line.trim()) continue;
-		let event: PiEvent;
-		try {
-			event = JSON.parse(line);
-		} catch {
-			continue;
-		}
-		if (event.type === "session" && event.id) {
-			sessionId = event.id;
-			process.stderr.write(`session: ${path.join(SESSION_DIR, `${event.id}.jsonl`)}\n`);
-		} else if (event.type === "tool_execution_start") {
-			process.stderr.write(progressLine(event));
-		} else if (event.type === "turn_end" && event.message?.role === "assistant") {
-			finalMessage = event.message;
+function cmdStop(args: Args): void {
+	const runs = args.flags.has("--all")
+		? listRuns().filter((run) => ownerAlive(run.meta.id))
+		: args.positional.map((ref) => resolveRun(ref));
+	if (runs.length === 0) fail(args.flags.has("--all") ? "no running runs" : `missing <run>\n${USAGE}`);
+	for (const run of runs) {
+		if (ownerAlive(run.meta.id)) {
+			postInbox(run.meta.id, { kind: "stop" });
+			process.stdout.write(`stopping ${label(run.meta)}\n`);
+		} else {
+			process.stdout.write(`${label(run.meta)} is not running (${run.state.status})\n`);
 		}
 	}
-});
+}
 
-pi.stderr.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+function cmdResult(args: Args): void {
+	const run = resolveRun(args.positional[0]);
+	const report = readReport(run.meta.id);
+	if (report === undefined) fail(`${label(run.meta)} has no report yet (${run.state.status})`);
+	if (!finished(run.state)) process.stderr.write(`powersa: ${label(run.meta)} is still ${run.state.status}; this is its previous report\n`);
+	process.stdout.write(report);
+}
 
-pi.on("error", () => fail("failed to spawn pi — is it installed and on PATH?"));
-
-pi.on("close", (code) => {
-	if (code !== 0) fail(`pi exited with code ${code}${sessionId ? "" : " before starting a session"}`);
-	if (!finalMessage) fail("pi produced no assistant message");
-	if (finalMessage.stopReason === "error") {
-		fail(`agent stopped with error: ${finalMessage.errorMessage ?? "unknown"}`);
+async function cmdLog(args: Args): Promise<void> {
+	const run = resolveRun(args.positional[0]);
+	const file = path.join(runDir(run.meta.id), "log.jsonl");
+	const print = (line: string): void => void process.stdout.write(formatLogEntry(JSON.parse(line) as LogEntry) + "\n");
+	if (!args.flags.has("--follow")) {
+		for (const entry of readJsonLines<LogEntry>(file)) process.stdout.write(formatLogEntry(entry) + "\n");
+		return;
 	}
-	const text = (finalMessage.content ?? [])
-		.filter((block) => block.type === "text" && typeof block.text === "string")
-		.map((block) => block.text)
-		.join("\n")
-		.trim();
-	if (!text) fail("final assistant message contained no text");
-	process.stdout.write(text + "\n");
-});
+	await follow(file, 0, print, () => {
+		const state = readState(run.meta.id);
+		return finished(state) && state?.status !== "waiting";
+	});
+}
+
+async function cmdEvents(args: Args): Promise<void> {
+	const count = Number(args.options.get("-n") ?? 20);
+	const file = eventsFile();
+	const events = readJsonLines<SwarmEvent>(file);
+	for (const event of events.slice(-count)) process.stdout.write(formatEvent(event) + "\n");
+	if (!args.flags.has("--follow")) return;
+	const offset = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+	await follow(file, offset, (line) => process.stdout.write(formatEvent(JSON.parse(line) as SwarmEvent) + "\n"), () => false);
+}
+
+async function cmdWait(args: Args): Promise<void> {
+	const ids = args.positional.map((ref) => resolveRun(ref).meta.id);
+	if (ids.length === 0) fail(`missing <run>\n${USAGE}`);
+	const timeout = args.options.has("--timeout") ? Number(args.options.get("--timeout")) * 1000 : Infinity;
+	const started = Date.now();
+	const reported = new Set<string>();
+	for (;;) {
+		const runs = listRuns().filter((run) => ids.includes(run.meta.id));
+		for (const run of runs) {
+			if (reported.has(run.meta.id) || (!finished(run.state) && !isLost(run))) continue;
+			reported.add(run.meta.id);
+			const status = isLost(run) ? "lost" : run.state.status;
+			const detail = run.state.status === "done" ? oneLine(readReport(run.meta.id) ?? "", 200) : runNote(run.state);
+			process.stdout.write(`${status.padEnd(7)} ${label(run.meta)}${detail ? ` — ${detail}` : ""}\n`);
+		}
+		if (reported.size === ids.length || (args.flags.has("--any") && reported.size > 0)) return;
+		if (Date.now() - started > timeout) {
+			process.stderr.write(`powersa: timed out; still busy: ${ids.filter((id) => !reported.has(id)).join(", ")}\n`);
+			process.exit(2);
+		}
+		await sleep(500);
+	}
+}
+
+// ---------------------------------------------------------------- main
+
+const [command, ...rest] = process.argv.slice(2);
+if (command === "__supervise") {
+	await supervise(rest[0] ?? fail("__supervise needs a run id"));
+	process.exit(0);
+}
+
+const args = parseArgs(rest);
+if (!command || command === "--help" || command === "-h" || args.flags.has("--help")) {
+	process.stdout.write(`${USAGE}\n\nroles: ${listRoles().join(", ")} (in ${rolesDir()})\n`);
+	process.exit(0);
+}
+
+switch (command) {
+	case "spawn":
+		await cmdSpawn(args);
+		break;
+	case "ls":
+		cmdLs(args);
+		break;
+	case "send":
+		await cmdSend(args);
+		break;
+	case "reply":
+		await cmdReply(args);
+		break;
+	case "stop":
+		cmdStop(args);
+		break;
+	case "result":
+		cmdResult(args);
+		break;
+	case "log":
+		await cmdLog(args);
+		break;
+	case "events":
+		await cmdEvents(args);
+		break;
+	case "wait":
+		await cmdWait(args);
+		break;
+	default:
+		await oneShot(command, args.positional.join(" ").trim(), args);
+}

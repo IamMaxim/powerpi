@@ -1,0 +1,29 @@
+{
+	"$schema": "https://pi.dev/schemas/mcp.schema.json",
+	"mcpServers": {
+		"web-search-prime": {
+			"url": "https://api.z.ai/api/mcp/web_search_prime/mcp",
+			"auth": { "provider": "zai" },
+			"description": "Web search via Z.AI GLM Coding Plan"
+		},
+		"web-reader": {
+			"url": "https://api.z.ai/api/mcp/web_reader/mcp",
+			"auth": { "provider": "zai" },
+			"description": "Fetch and extract webpage content via Z.AI GLM Coding Plan"
+		},
+		"zread": {
+			"url": "https://api.z.ai/api/mcp/zread/mcp",
+			"auth": { "provider": "zai" },
+			"description": "Search and read GitHub repository docs, structure, and files via Z.AI GLM Coding Plan"
+		},
+		"zai-mcp-server": {
+			"command": "npx",
+			"args": ["-y", "@z_ai/mcp-server@latest"],
+			"env": {
+				"Z_AI_API_KEY": "!node -p \"JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.pi/agent/auth.json','utf8')).zai.key\"",
+				"Z_AI_MODE": "ZAI"
+			},
+			"description": "Analyze images, screenshots, diagrams, and videos via Z.AI GLM Coding Plan"
+		}
+	}
+}
