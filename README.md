@@ -164,6 +164,7 @@ re-run bootstrap.
   ```
   powersa spawn <role> "<task>" [--cwd d] [--name n]   start in the background, print the id
   powersa ls [--all]                                   status, turns, tools, cost, latest note
+  powersa monitor [--all] [--demo]                      full-screen live view of the runs, read-only
   powersa send <run> "<text>" [--now]                  follow-up; --now steers mid-run
   powersa reply <run> "<answer>"                       answer an agent's question
   powersa stop <run>... | --all                        abort
@@ -187,6 +188,20 @@ re-run bootstrap.
   caller's context, so give it a self-contained brief. Run
   `powersa events -f` under the Monitor tool to be woken by each lifecycle
   event, or `powersa wait` in background Bash.
+- **`bin/powersa-monitor.ts`** + **`bin/powersa-monitor-view.ts`** —
+  `powersa monitor`, the human's window on the swarm while Claude Code keeps
+  driving it. Read-only and full-screen (pi-tui, the renderer pi itself runs
+  in), polling `~/.pi/powersa` once a second. The first screen lists runs in
+  order of what needs you (waiting, lost, running, queued, failed, stopped,
+  done), each with the time since its last activity, a `stalled` mark after
+  five silent minutes, and its latest note; `a` toggles the `ls` recent/all
+  filter. `⏎` opens a run's trace: the supervisor's log merged with the pi
+  session file, so tool calls with their arguments and results, thinking,
+  per-turn cost, retries and questions are all there — for finished runs too,
+  since the session outlives the supervisor. `⏎` expands an entry, `End`
+  returns to the live end, `Tab` shows the event stream. Nothing in it writes
+  to a run. `--demo` seeds a throwaway `POWERSA_HOME` with runs in every state
+  and animates one, which is also how to try it before the first real spawn.
 - **`system-prompts/APPEND_SYSTEM.md`** — appended to pi's default system
   prompt (symlinked to `~/.pi/agent/APPEND_SYSTEM.md`). Carries the working
   doctrine: think before coding, simplicity first, surgical changes,

@@ -14,6 +14,9 @@
  * $POWERSA_MODEL ("provider/model-id") overrides it, but is never required.
  * Concurrency: at most $POWERSA_MAX (default 6) pi processes run at once;
  * further runs wait in the "queued" state.
+ *
+ * `powersa monitor` is the human's window on the same files (read-only TUI,
+ * bin/powersa-monitor.ts); everything else here speaks to the orchestrator.
  */
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -59,6 +62,7 @@ const USAGE = `usage:
   powersa spawn <role> "<task>" [--cwd <dir>] [--name <name>]
                                               start an agent in the background and print its id
   powersa ls [--all]                          list runs (default: active or touched in the last 12h)
+  powersa monitor [--all] [--demo]            full-screen live view of all runs, read-only; --demo shows sample runs
   powersa send <run> "<text>" [--now]         follow-up after the current task; --now steers mid-run.
                                               A finished run resumes its session.
   powersa reply <run> "<answer>"              answer the question a waiting agent asked
@@ -88,7 +92,7 @@ interface Args {
 
 const VALUE_OPTIONS = new Set(["--cwd", "--name", "-n", "--timeout"]);
 const FLAG_ALIASES: Record<string, string> = { "-f": "--follow", "-h": "--help" };
-const KNOWN_FLAGS = new Set(["--now", "--all", "--follow", "--any", "--help"]);
+const KNOWN_FLAGS = new Set(["--now", "--all", "--follow", "--any", "--help", "--demo"]);
 
 function parseArgs(argv: string[]): Args {
 	const args: Args = { positional: [], options: new Map(), flags: new Set() };
@@ -372,6 +376,10 @@ switch (command) {
 		break;
 	case "ls":
 		cmdLs(args);
+		break;
+	case "monitor":
+		// Loaded on demand: the agent-facing commands should not pay for pi-tui.
+		await (await import("./powersa-monitor.ts")).monitor({ all: args.flags.has("--all"), demo: args.flags.has("--demo") });
 		break;
 	case "send":
 		await cmdSend(args);
