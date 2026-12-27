@@ -16,15 +16,18 @@ git clone https://github.com/IamMaxim/powerpi ~/work/powerpi
 ~/work/powerpi/bootstrap.sh
 ```
 
-The script installs pi, merges `settings.baseline.json` into
-`~/.pi/agent/settings.json`, symlinks the configs below into `~/.pi/`, and
-registers this repo as a local pi package (extensions, skills, prompts).
-Re-run it any time; it's idempotent, and because configs are symlinks, edits
-in the repo apply live.
+The script installs the latest pi via the official installer
+(`https://pi.dev/install.sh`, driven non-interactively), merges
+`settings.baseline.json` into `~/.pi/agent/settings.json`, symlinks the
+configs below into `~/.pi/`, and registers this repo as a local pi package
+(extensions, skills, prompts). Re-run it any time; it's idempotent, and
+because configs are symlinks, edits in the repo apply live.
 
-Requirements: Node >= 22.19 with a **user-writable npm global prefix**. On
-Linux with distro-packaged Node the prefix is `/usr` — don't sudo/chmod it;
-install Node via nvm instead (`nvm install 22`), or point npm at a user prefix
+Requirements: Node >= 22.19 and npm. pi installs itself as a managed install
+under `~/.pi/agent/install`, so npm's global prefix only needs to be
+user-writable for the `powersa` symlink. On Linux with distro-packaged Node
+the prefix is `/usr` — don't sudo/chmod it; install Node via nvm instead
+(`nvm install 22`), or point npm at a user prefix
 (`npm config set prefix ~/.npm-global` + PATH). Bootstrap checks both and
 tells you which fix applies.
 
@@ -64,16 +67,16 @@ infra to release them), or install pi packages from git sources instead.
 
 | Package (pinned) | Why |
 |---|---|
-| `pi-subagents@0.74.0` | Delegation: named agents (reviewer/scout/oracle), parallel fan-out, background runs. The most mature of the four subagent implementations. |
+| `pi-subagents@0.91.0` | Delegation: named agents (reviewer/scout/oracle), parallel fan-out, background runs. The most mature of the four subagent implementations. |
 | `pi-web-access@0.17.1` | **Fetch-only, whitelisted.** `web_search` is disabled; `fetch_content` works against an allowlist (github, crates.io, docs.rs, …) with hosted extraction providers pinned off — no URL or query leaves the machine except to the allowlisted host itself. GitHub repo cloning stays on. See `config/web-search.json`. |
 | `pi-simplify@0.2.3` | `/simplify` reviews only changed lines (proper `git diff` scoping) for clarity/consistency. |
-| `pi-open-tui@0.3.11` | Replaces pi's header/footer/editor chrome: model + thinking level + cwd up top, git state / context gauge / token counts / cost in the footer, framed editor. Public extension APIs only, no prototype patching, no network calls (its "telemetry" is on-screen turn stats). All of it paints through the active theme's named colors, which is what makes the pitcock theme below carry the whole UI. Configure via `/open-tui`. |
+| `pi-open-tui@0.5.1` | Replaces pi's header/footer/editor chrome: model + thinking level + cwd up top, git state / context gauge / token counts / cost in the footer, framed editor. Public extension APIs only, no prototype patching, no network calls (its "telemetry" is on-screen turn stats). All of it paints through the active theme's named colors, which is what makes the pitcock theme below carry the whole UI. Configure via `/open-tui`. |
 
 Versions are pinned deliberately, and to one coherent era — pi's extension
 API moves fast enough that packages break against a pi from a different month
-(`bootstrap.sh` pins pi itself for the same reason). The current set is from
-late 2026-09 / early 2026-10, so the newest pins (pi 1.0.0, pi-open-tui)
-may still sit inside the ~2-week npm-proxy quarantine window on corporate
+(`bootstrap.sh` installs the latest pi for the same reason). The current set
+is from late 2026-12 (pi 1.12.0, pi-open-tui 0.5.1), so the newest pins may
+still sit inside the ~2-week npm-proxy quarantine window on corporate
 registries. pi packages run with full system access, so updates are
 reviewed diffs, not `pi update --all`. To bump one:
 `npm view <pkg> version`, review the changes, edit `settings.baseline.json`,
@@ -93,6 +96,10 @@ re-run bootstrap.
   tool row, and the hidden-thinking label. Tool rows are owned by
   `pi-open-tui`'s compact tool view (`toolView.mode: "compact"`): one-line
   calls with summaries, edit/write previews, and `Ctrl+O` for native details.
+  Consecutive tool rows and their hidden thinking blocks collapse into a
+  single summary row until `Ctrl+O` expands them. While a run is active, the
+  summary stays live with a spinner/elapsed time and a small slab showing the
+  running tool's current output.
   Goal lifecycle messages are transparent compact rows that include the current
   objective, while `Ctrl+O` retains usage details. Editor, footer, and working
   indicator remain owned by `pi-open-tui`. The

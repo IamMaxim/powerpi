@@ -279,7 +279,7 @@ export function ownerAlive(id: string): boolean {
 
 export function maxConcurrent(): number {
 	const value = Number(process.env["POWERSA_MAX"]);
-	return Number.isInteger(value) && value > 0 ? value : 6;
+	return Number.isInteger(value) && value > 0 ? value : 32;
 }
 
 /** Take a free concurrency slot, or return undefined when all are busy. */
