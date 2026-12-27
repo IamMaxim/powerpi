@@ -97,19 +97,33 @@ function readJsonLines<T>(file: string): T[] {
 /** Last complete lines of a file that only grows, without reading all of it. */
 function readTail<T>(file: string, bytes: number): T[] {
 	let text: string;
+	let truncated = false;
 	try {
 		const fd = fs.openSync(file, "r");
-		const size = fs.fstatSync(fd).size;
-		const buffer = Buffer.alloc(Math.min(size, bytes));
-		fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-		fs.closeSync(fd);
-		text = buffer.toString("utf8");
+		try {
+			const size = fs.fstatSync(fd).size;
+			truncated = size > bytes;
+			const buffer = Buffer.alloc(Math.min(size, bytes));
+			fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+			text = buffer.toString("utf8");
+		} finally {
+			fs.closeSync(fd);
+		}
 	} catch {
 		return [];
 	}
 	const lines = text.split("\n");
-	if (text.length === bytes) lines.shift(); // a partial first line
-	return lines.filter((line) => line.trim()).map((line) => JSON.parse(line) as T);
+	if (truncated) lines.shift(); // a partial first line
+	const out: T[] = [];
+	for (const line of lines) {
+		if (!line.trim()) continue;
+		try {
+			out.push(JSON.parse(line) as T);
+		} catch {
+			// A line still being written (or cut at a byte boundary) is skipped until the next poll.
+		}
+	}
+	return out;
 }
 
 export async function monitor(options: { all: boolean; demo: boolean }): Promise<void> {
@@ -120,7 +134,7 @@ export async function monitor(options: { all: boolean; demo: boolean }): Promise
 	let ticker: NodeJS.Timeout | undefined;
 	let timer: NodeJS.Timeout | undefined;
 	const demoHome = options.demo ? seedDemo() : undefined;
-	if (demoHome) ticker = demoHome;
+	if (demoHome) ticker = demoHome.ticker;
 
 	// The viewport binds PgUp/PgDn/Home/End to scrolling; each screen handles them itself instead.
 	setKeybindings(
